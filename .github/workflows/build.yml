@@ -3,34 +3,3 @@ on: [push, pull_request, workflow_dispatch]
 jobs:
   build:
     uses: zmkfirmware/zmk/.github/workflows/build-user-config.yml@603bc3c75759ae59ead26d7e772f91157833a2e8
-
-  archive_v1:
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'e1ad3e796baff88b91166cadab37ddb55993a2f0'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - name: Verify and publish the original Totoro Edition binaries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GH_REPO/actions/artifacts/18305622793/zip" > firmware.zip
-          echo '6d6eb660aaee67b1013176644cda325fef2b136fad29c4acade2a676049e64d1  firmware.zip' | sha256sum --check
-          for side in left right; do
-            entry=$(unzip -Z1 firmware.zip | grep -E "(^|/)corne_${side}[^/]*[.]uf2$")
-            test "$(echo "$entry" | wc -l)" -eq 1
-            unzip -p firmware.zip "$entry" > "corne_${side}.uf2"
-            test -s "corne_${side}.uf2"
-          done
-          for file in Corne-ZMK.svg v1.0.0.md; do
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/docs/$file?ref=$GITHUB_SHA" > "$file"
-            test -s "$file"
-          done
-          grep -q '<svg ' Corne-ZMK.svg
-          sha256sum corne_left.uf2 corne_right.uf2 Corne-ZMK.svg > SHA256SUMS.txt
-          gh release create v1.0.0 --target "$GITHUB_SHA" --title 'v1.0.0 — Totoro Edition' --notes-file v1.0.0.md corne_left.uf2 corne_right.uf2 Corne-ZMK.svg SHA256SUMS.txt
-          gh release view v1.0.0 --json url,assets --jq '{url,files:[.assets[].name]}'

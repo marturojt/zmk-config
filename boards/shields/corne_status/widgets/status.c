@@ -25,6 +25,11 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/endpoints.h>
 #include <zmk/keymap.h>
 #include <zmk/wpm.h>
+#include <zmk/hid.h>
+#include <zmk/split/central.h>
+#include <zephyr/settings/settings.h>
+#include <zephyr/sys/atomic.h>
+#include <zmk/events/activity_state_changed.h>
 #include <zephyr/device.h>
 #include <zmk/hid_indicators.h>
 #include <zmk/events/hid_indicators_changed.h>
@@ -53,7 +58,7 @@ struct wpm_status_state {
 
 // Keep layer numbers aligned with config/corne.keymap. WIN_NAV overrides
 // three NAV bindings, but is not a separate user-facing mode.
-enum { BASE_ID, NAV_ID, SYM_ID, ADJ_ID, WIN_ID, WIN_NAV_ID };
+enum { BASE_ID, NAV_ID, SYM_ID, ADJ_ID, WIN_ID, WIN_NAV_ID, WIN_ADJ_ID, GUARD_ID };
 static const char *const layer_names[] = {"BASE", "NAV", "SYM", "ADJ"};
 
 static void field(lv_obj_t *canvas, int x, int y, int width, int height,
@@ -69,22 +74,32 @@ static void field(lv_obj_t *canvas, int x, int y, int width, int height,
     canvas_draw_text(canvas, x, y + (height - font->line_height) / 2, width, &text, label);
 }
 
+static void battery_line(lv_obj_t *canvas, int y, char side, uint8_t level) {
+    char text[8];
+    if (level == 0 || level > 100) {
+        // The BLE central reports zero on disconnect.
+        snprintf(text, sizeof(text), "%c --%%", side);
+    } else {
+        snprintf(text, sizeof(text), "%c%3u%%", side, (unsigned)level);
+    }
+    field(canvas, 0, y, 43, 12, &lv_font_unscii_8, text, level > 0 && level < 20);
+}
+
 static void draw_top(lv_obj_t *widget, const struct status_state *state) {
     lv_obj_t *canvas = lv_obj_get_child(widget, 0);
     lv_canvas_fill_bg(canvas, LVGL_BACKGROUND, LV_OPA_COVER);
-    draw_battery(canvas, state);
+    battery_line(canvas, 0, 'L', state->battery);
+    battery_line(canvas, 12, 'R', state->right_battery);
     const char *link = state->selected_endpoint.transport == ZMK_TRANSPORT_USB
         ? LV_SYMBOL_USB : (state->active_profile_connected ? LV_SYMBOL_WIFI :
                           (state->active_profile_bonded ? LV_SYMBOL_CLOSE : LV_SYMBOL_SETTINGS));
-    field(canvas, 39, 0, 29, 18, &lv_font_montserrat_16, link, false);
-
+    field(canvas, 44, 2, 24, 20, &lv_font_montserrat_16, link, false);
     for (int i = 0; i < NICEVIEW_PROFILE_COUNT; ++i) {
         char digit[2] = {'0' + i, 0};
-        field(canvas, 14 * i, 20, 12, 14, &lv_font_unscii_8, digit,
+        field(canvas, 14 * i, 25, 12, 12, &lv_font_unscii_8, digit,
               i == state->active_profile_index);
     }
-    field(canvas, 0, 36, 68, 19, &lv_font_montserrat_16, state->windows ? "WIN" : "MAC", false);
-    field(canvas, 0, 55, 68, 1, &lv_font_unscii_8, "", true);
+    field(canvas, 0, 37, 68, 19, &lv_font_montserrat_16, state->windows ? "WIN" : "MAC", false);
     char rate[9];
     snprintf(rate, sizeof(rate), "WPM %u", (unsigned)state->wpm);
     field(canvas, 0, 56, 68, 12, &lv_font_unscii_8, rate, false);
@@ -94,9 +109,26 @@ static void draw_top(lv_obj_t *widget, const struct status_state *state) {
 static void draw_middle(lv_obj_t *widget, const struct status_state *state) {
     lv_obj_t *canvas = lv_obj_get_child(widget, 1);
     lv_canvas_fill_bg(canvas, LVGL_BACKGROUND, LV_OPA_COVER);
-    for (int i = 0; i < ARRAY_SIZE(layer_names); ++i) {
-        field(canvas, 0, 17 * i, 68, 17, &lv_font_montserrat_14, layer_names[i],
-              i == state->layer_index);
+    if (state->countdown) {
+        char profile[9], remaining[8];
+        snprintf(profile, sizeof(profile), "BT %d %s", state->clear_profile % 10,
+                 state->clear_profile == 1 ? "WIN" : "MAC");
+        snprintf(remaining, sizeof(remaining), "%d s", state->countdown);
+        field(canvas, 0, 1, 68, 15, &lv_font_unscii_8, profile, true);
+        field(canvas, 0, 19, 68, 18, &lv_font_montserrat_14, "BT CLR", false);
+        field(canvas, 0, 40, 68, 23, &lv_font_montserrat_18,
+              state->countdown < 0 ? "OK" : remaining, true);
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            field(canvas, 35 * (i % 2), 17 * (i / 2), 33, 16, &lv_font_unscii_8,
+                  layer_names[i], i == state->layer_index);
+        }
+        const char *mods[] = {"CTRL", "SFT", state->windows ? "ALT" : "OPT",
+                              state->windows ? "WIN" : "CMD"};
+        for (int i = 0; i < 4; ++i) {
+            field(canvas, 35 * (i % 2), 38 + 15 * (i / 2), 33, 14, &lv_font_unscii_8,
+                  mods[i], (state->modifiers & (BIT(i) | BIT(i + 4))) != 0);
+        }
     }
     rotate_canvas(canvas);
 }
@@ -108,6 +140,128 @@ static void draw_bottom(lv_obj_t *widget, const struct status_state *state) {
     field(canvas, 36, 4, 32, 16, &lv_font_unscii_8, "WORD", state->caps_word);
     rotate_canvas(canvas);
 }
+
+#include "guard.h"
+
+// The settings commit runs after the BLE profile index has been loaded.
+// Change only the WIN bit. In particular, do not release held layers.
+static int restore_layout(void) {
+    bool windows = zmk_ble_active_profile_index() == 1;
+    if (windows == zmk_keymap_layer_active(WIN_ID)) {
+        return 0;
+    }
+    return windows ? zmk_keymap_layer_activate(WIN_ID, true)
+                   : zmk_keymap_layer_deactivate(WIN_ID, true);
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(corne_layout, "corne_layout", NULL, NULL, restore_layout, NULL);
+
+static struct clear_guard guard;
+static struct k_spinlock guard_lock;
+static atomic_t clear_display;
+static void draw_guard(struct k_work *work) {
+    int packed = atomic_get(&clear_display);
+    struct zmk_widget_status *widget;
+    SYS_SLIST_FOR_EACH_CONTAINER(&widgets, widget, node) {
+        widget->state.clear_profile = packed >> 8;
+        widget->state.countdown = (packed & 255) - 1;
+        draw_middle(widget->obj, &widget->state);
+    }
+}
+static K_WORK_DEFINE(guard_ui, draw_guard);
+
+static void show_guard(int profile, int seconds) {
+    atomic_set(&clear_display, (profile << 8) | (seconds + 1));
+    if (zmk_display_is_initialized()) {
+        k_work_submit_to_queue(zmk_display_work_q(), &guard_ui);
+    }
+}
+
+static void guard_tick(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(guard_timer, guard_tick);
+
+static void guard_tick(struct k_work *work) {
+    k_spinlock_key_t key = k_spin_lock(&guard_lock);
+    uint32_t now = k_uptime_get_32();
+    int profile = guard.profile;
+    int remaining = guard_step(&guard, now, zmk_ble_active_profile_index(),
+                               zmk_keymap_layer_active(ADJ_ID),
+                               zmk_keymap_layer_active(GUARD_ID));
+    bool armed = guard.armed;
+    uint32_t delay = 1000 - ((now - guard.start_ms) % 1000);
+    k_spin_unlock(&guard_lock, key);
+
+    if (remaining == -1) {
+        if (!zmk_keymap_layer_active(ADJ_ID) || !zmk_keymap_layer_active(GUARD_ID) ||
+            profile != zmk_ble_active_profile_index() || zmk_ble_active_profile_is_open()) {
+            show_guard(0, 0);
+            return;
+        }
+        zmk_ble_clear_bonds();
+        show_guard(profile, -1);
+        k_work_reschedule(&guard_timer, K_SECONDS(1));
+    } else {
+        show_guard(profile, remaining);
+        if (armed) {
+            k_work_reschedule(&guard_timer, K_MSEC(delay));
+        }
+    }
+}
+
+static int layout_event(const zmk_event_t *eh) {
+    const struct zmk_layer_state_changed *layer = as_zmk_layer_state_changed(eh);
+    bool changed = as_zmk_ble_active_profile_changed(eh) != NULL;
+    if (changed) {
+        restore_layout();
+    }
+    bool start = layer && layer->layer == GUARD_ID && layer->state;
+    bool stop = layer && !layer->state && (layer->layer == GUARD_ID || layer->layer == ADJ_ID);
+    const struct zmk_activity_state_changed *activity = as_zmk_activity_state_changed(eh);
+    const struct zmk_peripheral_battery_state_changed *peer = as_zmk_peripheral_battery_state_changed(eh);
+    int profile = zmk_ble_active_profile_index();
+    k_spinlock_key_t key = k_spin_lock(&guard_lock);
+    stop = stop || (peer && !peer->state_of_charge) || (changed && guard.armed && guard.profile != profile) ||
+           (activity && activity->state == ZMK_ACTIVITY_SLEEP);
+    if (start) {
+        guard = (struct clear_guard){
+            .armed = zmk_keymap_layer_active(ADJ_ID) && zmk_display_is_initialized() &&
+                     !zmk_ble_active_profile_is_open(),
+            .profile = profile, .start_ms = k_uptime_get_32()};
+    } else if (stop) {
+        guard.armed = false;
+    }
+    bool armed = guard.armed;
+    k_spin_unlock(&guard_lock, key);
+    if (start || stop) {
+        k_work_cancel_delayable(&guard_timer);
+        show_guard(0, 0);
+        if (start && armed) {
+            k_work_reschedule(&guard_timer, K_SECONDS(1));
+        }
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+ZMK_LISTENER(corne_layout_events, layout_event);
+ZMK_SUBSCRIPTION(corne_layout_events, zmk_layer_state_changed);
+ZMK_SUBSCRIPTION(corne_layout_events, zmk_ble_active_profile_changed);
+ZMK_SUBSCRIPTION(corne_layout_events, zmk_activity_state_changed);
+ZMK_SUBSCRIPTION(corne_layout_events, zmk_peripheral_battery_state_changed);
+
+static void update_right(uint8_t level) {
+    struct zmk_widget_status *widget;
+    SYS_SLIST_FOR_EACH_CONTAINER(&widgets, widget, node) {
+        widget->state.right_battery = level;
+        draw_top(widget->obj, &widget->state);
+    }
+}
+
+static uint8_t right_level(const zmk_event_t *eh) {
+    uint8_t level = 0;
+    zmk_split_central_get_peripheral_battery_level(0, &level);
+    return level;
+}
+ZMK_DISPLAY_WIDGET_LISTENER(corne_right_level, uint8_t, update_right, right_level)
+ZMK_SUBSCRIPTION(corne_right_level, zmk_peripheral_battery_state_changed);
 
 static void set_battery_status(struct zmk_widget_status *widget,
                                struct battery_status_state state) {
@@ -230,7 +384,12 @@ static void refresh_caps(struct k_work *work) {
     struct zmk_widget_status *widget;
     bool lock = (zmk_hid_indicators_get_current_profile() & BIT(1)) != 0;
     bool word = word_enabled();
+    uint8_t mods = zmk_hid_get_explicit_mods();
     SYS_SLIST_FOR_EACH_CONTAINER(&widgets, widget, node) {
+        if (widget->state.modifiers != mods) {
+            widget->state.modifiers = mods;
+            draw_middle(widget->obj, &widget->state);
+        }
         if (work && widget->state.caps_lock == lock && widget->state.caps_word == word) {
             continue;
         }
@@ -287,6 +446,7 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
 
     sys_slist_append(&widgets, &widget->node);
     widget_battery_status_init();
+    corne_right_level_init();
     widget_output_status_init();
     widget_layer_status_init();
     widget_wpm_status_init();

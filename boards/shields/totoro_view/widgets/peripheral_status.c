@@ -24,6 +24,34 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include "peripheral_status.h"
 
 #include "portraits.h"
+#include <zmk/events/activity_state_changed.h>
+
+// The nice!view stays visible during idle. Only deep sleep stops the cycle.
+static lv_obj_t *art;
+static size_t pose;
+static void advance_portrait(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(portrait_work, advance_portrait);
+
+static void advance_portrait(struct k_work *work) {
+    if (!art || zmk_activity_get_state() == ZMK_ACTIVITY_SLEEP) {
+        return;
+    }
+    pose = (pose + 1) % ARRAY_SIZE(portraits);
+    lv_image_set_src(art, &portraits[pose]);
+    k_work_reschedule_for_queue(zmk_display_work_q(), &portrait_work, K_SECONDS(60));
+}
+
+static int portrait_power(const zmk_event_t *eh) {
+    const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
+    if (ev->state == ZMK_ACTIVITY_SLEEP) {
+        k_work_cancel_delayable(&portrait_work);
+    } else if (art && ev->state == ZMK_ACTIVITY_ACTIVE) {
+        k_work_schedule_for_queue(zmk_display_work_q(), &portrait_work, K_SECONDS(60));
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+ZMK_LISTENER(portrait_power, portrait_power);
+ZMK_SUBSCRIPTION(portrait_power, zmk_activity_state_changed);
 
 static sys_slist_t widgets = SYS_SLIST_STATIC_INIT(&widgets);
 
@@ -113,10 +141,11 @@ int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     lv_obj_align(top, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_canvas_set_buffer(top, widget->cbuf, CANVAS_SIZE, CANVAS_SIZE, CANVAS_COLOR_FORMAT);
 
-    lv_obj_t *art = lv_img_create(widget->obj);
-    const size_t pose = sys_rand32_get() % ARRAY_SIZE(portraits);
+    art = lv_img_create(widget->obj);
+    pose = sys_rand32_get() % ARRAY_SIZE(portraits);
     lv_image_set_src(art, &portraits[pose]);
     lv_obj_align(art, LV_ALIGN_TOP_LEFT, 0, 0);
+    k_work_schedule_for_queue(zmk_display_work_q(), &portrait_work, K_SECONDS(60));
 
     sys_slist_append(&widgets, &widget->node);
     widget_battery_status_init();

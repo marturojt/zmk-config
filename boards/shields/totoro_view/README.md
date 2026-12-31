@@ -1,5 +1,3 @@
-# Totoro • nice!view
+# totoro_view
 
-Right Corne peripheral only. At widget initialization, one of three hand-pixeled portraits is selected at random. Repeats are possible. Battery and link updates leave the artwork in place.
-
-Adapted from the [ZMK nice!view shield](https://github.com/zmkfirmware/zmk/tree/main/app/boards/shields/nice_view) (MIT). The original photos are not included. To restore stock artwork, replace totoro_view with nice_view for corne_right in build.yaml.
+Right nice!view based on [ZMK](https://github.com/zmkfirmware/zmk/tree/603bc3c75759ae59ead26d7e772f91157833a2e8/app/boards/shields/nice_view) (MIT). Initial random portrait, then one advance every 60 seconds on the display queue. Original 1-bit maps retained. See the [test plan](../../../README.md).

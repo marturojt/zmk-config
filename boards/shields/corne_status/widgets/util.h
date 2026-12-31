@@ -36,6 +36,10 @@ struct status_state {
     bool caps_lock;
     bool caps_word;
     uint8_t wpm;
+    uint8_t right_battery;
+    uint8_t modifiers;
+    int8_t countdown;
+    uint8_t clear_profile;
 #else
     bool connected;
 #endif

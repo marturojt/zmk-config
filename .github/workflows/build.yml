@@ -1,5 +1,32 @@
-on: [push, pull_request, workflow_dispatch]
+name: Corne firmware
+on:
+  push:
+    branches: ['**']
+    paths: &paths
+      - "config/**"
+      - "boards/**"
+      - "zephyr/**"
+      - "!**/*.md"
+      - "build.yaml"
+      - "tests/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: corne-fw-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -std=c11 -Wall -Wextra -Werror tests/guard.c -o /tmp/corne-guard && /tmp/corne-guard
   build:
+    needs: guard
     uses: zmkfirmware/zmk/.github/workflows/build-user-config.yml@603bc3c75759ae59ead26d7e772f91157833a2e8

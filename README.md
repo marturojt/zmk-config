@@ -1,10 +1,16 @@
 # Corne inalámbrico · Totoro Edition
 
-**v1.1.0-rc.1** · Candidato para pruebas. [Versión estable v1.0.0](https://github.com/marturojt/zmk-config/releases/tag/v1.0.0).
+**v1.1.0-rc.2** · Candidato para pruebas. [Versión estable v1.0.0](https://github.com/marturojt/zmk-config/releases/tag/v1.0.0).
 
 ![Mapa de teclas del Corne para Mac y Windows](docs/Corne-ZMK.svg)
 
 [Ampliar el mapa](docs/Corne-ZMK.svg) · [Descargas de firmware](../../actions/workflows/build.yml) · [Mapa SVG y PNG](../../actions/workflows/map.yml)
+
+## Prueba de Bluetooth en Windows
+
+En ambas mitades la RC2 sube la potencia de transmisión de 0 a +8 dBm y desactiva el modo PHY de 2 Mbps. Los tiempos y el mapa se conservan. Prueba con el mismo adaptador, puerto, ubicación y perfil 1, sin cable. Si se repiten letras, anota la tecla, la mitad y si ocurrió después de una pausa. Al cambiar dos parámetros juntos, una mejora por sí sola no identifica cuál influyó.
+
+Para comparar, reinstala los dos UF2 de la [RC1](https://github.com/marturojt/zmk-config/actions/runs/52918062260/artifacts/18311110793) mientras esté disponible el artefacto. El [código de la RC1](https://github.com/marturojt/zmk-config/tree/ec175cef21f954e86f5b5e33195744b96f4f3299) permanece en el historial.
 
 ## Instalación del candidato
 
